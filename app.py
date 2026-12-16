@@ -608,8 +608,7 @@ elif page == MENU_BASKET_CALC:
                 offer_info = basket_df[(basket_df['item_name'] == item) & (basket_df['supermarket'] == cheapest_shop)]['offers'].iloc[0]
                 offer_tag = f" *(優惠: {offer_info})*" if offer_info != '—' and use_eff_basket else ""
                 split_details.append(f"- **{item}** ➔ 建議到 **{cheapest_shop}** 購買 (${min_p:.2f}){offer_tag}")
-        st.markdown("
-".join(split_details))
+        st.markdown("\n".join(split_details))
 
 
 # ==========================================
