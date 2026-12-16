@@ -78,7 +78,7 @@ st.sidebar.markdown("---")
 st.title("🛒 香港網上超市價格追蹤 & 智能決策系統")
 
 # ---------------------------------------------------------
-# 秤 單位價格標準化解析器 (Extract Unit & Weight) - 強化中文單位匹配
+# 秤 單位價格標準化解析器 (Extract Unit & Weight)
 # ---------------------------------------------------------
 def parse_unit_price(row):
     """
@@ -95,7 +95,7 @@ def parse_unit_price(row):
     if match_weight:
         val, unit = float(match_weight.group(1)), match_weight.group(2).lower()
         if unit in ['kg', '千克', '公斤']:
-            val *= 1000  # 換算為 g
+            val *= 1000
         if val > 0:
             p_100g = (price / val) * 100
             return f"${p_100g:.2f}/100g"
@@ -105,7 +105,7 @@ def parse_unit_price(row):
     if match_vol:
         val, unit = float(match_vol.group(1)), match_vol.group(2).lower()
         if unit in ['l', '升']:
-            val *= 1000  # 換算為 ml
+            val *= 1000
         if val > 0:
             p_100ml = (price / val) * 100
             return f"${p_100ml:.2f}/100ml"
@@ -219,11 +219,64 @@ def load_data():
     return df
 
 try:
-    df = load_data()
-    system_latest_date = df['date'].max().strftime('%Y-%m-%d')
-    st.caption(f"🌐 數據庫最新累積更新日期：**{system_latest_date}** (已啟用 Parquet 引擎)")
+    df_full = load_data()
+    min_db_date = df_full['date'].min().date()
+    max_db_date = df_full['date'].max().date()
+    system_latest_date = max_db_date.strftime('%Y-%m-%d')
 except Exception as e:
     st.error(f"未搵到歷史數據或格式有誤，請檢查 data/ 資料夾！錯誤訊息: {e}")
+    st.stop()
+
+# ---------------------------------------------------------
+# 🆕 全局日期區間選擇器 (Global Date Period Selector)
+# ---------------------------------------------------------
+st.sidebar.header("📅 觀察時間區間 (Period)")
+period_preset = st.sidebar.selectbox(
+    "快捷時間範圍：",
+    options=["全部歷史數據", "最近 7 天", "最近 14 天", "最近 30 天", "最近 90 天", "自訂日期範圍"],
+    index=0
+)
+
+if period_preset == "最近 7 天":
+    start_date = max(min_db_date, max_db_date - timedelta(days=7))
+    end_date = max_db_date
+elif period_preset == "最近 14 天":
+    start_date = max(min_db_date, max_db_date - timedelta(days=14))
+    end_date = max_db_date
+elif period_preset == "最近 30 天":
+    start_date = max(min_db_date, max_db_date - timedelta(days=30))
+    end_date = max_db_date
+elif period_preset == "最近 90 天":
+    start_date = max(min_db_date, max_db_date - timedelta(days=90))
+    end_date = max_db_date
+elif period_preset == "自訂日期範圍":
+    date_range = st.sidebar.date_input(
+        "選擇開始及結束日期：",
+        value=(max(min_db_date, max_db_date - timedelta(days=30)), max_db_date),
+        min_value=min_db_date,
+        max_value=max_db_date
+    )
+    if isinstance(date_range, tuple) and len(date_range) == 2:
+        start_date, end_date = date_range
+    else:
+        start_date = date_range[0] if isinstance(date_range, tuple) else date_range
+        end_date = max_db_date
+else:
+    start_date = min_db_date
+    end_date = max_db_date
+
+# 依選定時間過濾主數據集
+df = df_full[(df_full['date'].dt.date >= start_date) & (df_full['date'].dt.date <= end_date)].copy()
+
+st.caption(
+    f"🌐 數據庫最新更新：**{system_latest_date}** ｜ "
+    f"📅 當前分析區間：**{start_date.strftime('%Y-%m-%d')}** 至 **{end_date.strftime('%Y-%m-%d')}** "
+    f"(共 {(end_date - start_date).days + 1} 天)"
+)
+st.sidebar.markdown("---")
+
+if df.empty:
+    st.warning("⚠️ 所選日期區間內沒有任何價格數據，請調整左側日期範圍！")
     st.stop()
 
 # ---------------------------------------------------------
@@ -250,27 +303,25 @@ st.sidebar.markdown("---")
 
 
 # ==========================================
-# 🔥 頁面 1：著數與降價掃瞄器 (完全修復去重與浮動比價)
+# 🔥 頁面 1：著數與降價掃瞄器
 # ==========================================
 if page == MENU_DEAL_FINDER:
-    st.subheader("🔥 今日跨超市著數與降價掃瞄器")
-    st.markdown("自動掃瞄最新數據，為你鎖定**創歷史新低**或**大幅降價**的精選商品！")
+    st.subheader("🔥 跨超市著數與降價掃瞄器")
+    st.markdown(f"自動掃瞄選定區間 (**{start_date}** 至 **{end_date}**) 內的價格變化，鎖定**創區間新低**或**大幅降價**的精選商品！")
 
     latest_date = df['date'].max()
-
-    # 💡 [修復漏洞 1]: 先在同一天內對同超市、同商品名稱進行去重，防止重複洗板
     latest_df = df[df['date'] == latest_date].drop_duplicates(subset=['item_name', 'supermarket']).copy()
     past_df = df[df['date'] < latest_date].copy()
 
-    # 算歷史最低價
+    # 計算選定區間內的最低價
     if not past_df.empty:
         min_prices = past_df.groupby(['item_name', 'supermarket'])['price'].min().reset_index()
-        min_prices.rename(columns={'price': 'historical_min_price'}, inplace=True)
+        min_prices.rename(columns={'price': 'period_min_price'}, inplace=True)
         latest_df = pd.merge(latest_df, min_prices, on=['item_name', 'supermarket'], how='left')
     else:
-        latest_df['historical_min_price'] = None
+        latest_df['period_min_price'] = None
 
-    # 💡 [修復漏洞 2]: 動態取得「該商品在過去最近一次紀錄的舊價格」，避免受單日沒改價干擾
+    # 尋找選定區間內上一次紀錄的舊價格
     if not past_df.empty:
         prev_df = past_df.sort_values('date').groupby(['item_name', 'supermarket']).last().reset_index()
         prev_df = prev_df[['item_name', 'supermarket', 'price']].rename(columns={'price': 'prev_price'})
@@ -281,21 +332,21 @@ if page == MENU_DEAL_FINDER:
     latest_df['price_drop'] = latest_df['prev_price'] - latest_df['price']
     latest_df['drop_pct'] = (latest_df['price_drop'] / latest_df['prev_price']) * 100
 
-    tab1, tab2, tab3 = st.tabs(["📉 最近降價 Top 20", "🏆 創歷史新低價商品", "🏷️ 精選特別優惠 / 買一送一"])
+    tab1, tab2, tab3 = st.tabs(["📉 區間最新降價 Top 20", "🏆 創區間最低價商品", "🏷️ 精選特別優惠 / 買一送一"])
 
     with tab1:
         st.markdown("### 📉 相比上次紀錄降價幅度最大 Top 20")
         drop_df = latest_df[latest_df['price_drop'] > 0].sort_values(by='drop_pct', ascending=False).head(20)
         
         if drop_df.empty:
-            st.info("💡 今日與近期暫未偵測到價格下調的商品（各大超市價格持平）。")
+            st.info("💡 選定時間區間內暫未偵測到價格下調的商品（各大超市價格持平）。")
         else:
             show_drop = drop_df[['item_name', 'brand', 'supermarket', 'price', 'unit_price_str', 'prev_price', 'price_drop', 'drop_pct', 'offers']].copy()
-            show_drop.columns = ['貨品名稱', '品牌', '超市', '今日價格 (HKD)', '標準單價', '變價前價格 (HKD)', '降價金額', '降幅 (%)', '特別優惠']
+            show_drop.columns = ['貨品名稱', '品牌', '超市', '最新價格 (HKD)', '標準單價', '變價前價格 (HKD)', '降價金額', '降幅 (%)', '特別優惠']
             st.dataframe(
                 show_drop,
                 column_config={
-                    "今日價格 (HKD)": st.column_config.NumberColumn(format="$%.2f"),
+                    "最新價格 (HKD)": st.column_config.NumberColumn(format="$%.2f"),
                     "變價前價格 (HKD)": st.column_config.NumberColumn(format="$%.2f"),
                     "降價金額": st.column_config.NumberColumn(format="-$%.2f"),
                     "降幅 (%)": st.column_config.NumberColumn(format="-%.2f%%")
@@ -305,22 +356,22 @@ if page == MENU_DEAL_FINDER:
             st.download_button("📥 下載降價清單 (CSV)", show_drop.to_csv(index=False).encode('utf-8-sig'), "price_drops.csv", "text/csv")
 
     with tab2:
-        st.markdown("### 🏆 達到歷史最低價（All-time Low）的商品")
-        atl_df = latest_df[latest_df['price'] <= latest_df['historical_min_price']].copy()
+        st.markdown(f"### 🏆 達到選定區間 ({start_date} ~ {end_date}) 最低價的商品")
+        atl_df = latest_df[latest_df['price'] <= latest_df['period_min_price']].copy()
         if atl_df.empty:
-            st.info("今日暫無商品觸及歷史最低價。")
+            st.info("選定區間內暫無商品觸及新低價（或僅有單日數據）。")
         else:
-            show_atl = atl_df[['item_name', 'brand', 'supermarket', 'price', 'unit_price_str', 'historical_min_price', 'offers']].copy()
-            show_atl.columns = ['貨品名稱', '品牌', '超市', '當前價格 (HKD)', '標準單價', '歷史最低價紀錄', '特別優惠']
+            show_atl = atl_df[['item_name', 'brand', 'supermarket', 'price', 'unit_price_str', 'period_min_price', 'offers']].copy()
+            show_atl.columns = ['貨品名稱', '品牌', '超市', '當前價格 (HKD)', '標準單價', '區間最低價紀錄', '特別優惠']
             st.dataframe(
                 show_atl,
                 column_config={
                     "當前價格 (HKD)": st.column_config.NumberColumn(format="$%.2f"),
-                    "歷史最低價紀錄": st.column_config.NumberColumn(format="$%.2f")
+                    "區間最低價紀錄": st.column_config.NumberColumn(format="$%.2f")
                 },
                 use_container_width=True, hide_index=True
             )
-            st.download_button("📥 下載歷史低價清單 (CSV)", show_atl.to_csv(index=False).encode('utf-8-sig'), "all_time_low_items.csv", "text/csv")
+            st.download_button("📥 下載區間低價清單 (CSV)", show_atl.to_csv(index=False).encode('utf-8-sig'), "period_low_items.csv", "text/csv")
 
     with tab3:
         st.markdown("### 🏷️ 含有特定促銷關鍵字的商品")
@@ -340,7 +391,7 @@ if page == MENU_DEAL_FINDER:
 # ==========================================
 elif page == MENU_BENCHMARK:
     st.subheader("⚔️ 消委會「網上價格一覽通」對標基準測試 (Benchmark)")
-    st.markdown("本模組專門用於評估我們的系統與香港消委會 (Consumer Council) 官方 App 在**覆蓋率**、**演算法能力**與**決策深度**上的對比。")
+    st.markdown("評估我們的系統與香港消委會 (Consumer Council) 官方 App 在**覆蓋率**、**演算法能力**與**決策深度**上的對比。")
 
     total_skus = df['item_name'].nunique()
     total_records = len(df)
@@ -348,14 +399,13 @@ elif page == MENU_BENCHMARK:
     council_skus = 2800
     
     sku_coverage_pct = (total_skus / council_skus) * 100
-
     parsed_success_cnt = len(df[df['unit_price_str'] != '—'])
-    parsing_rate = (parsed_success_cnt / total_records) * 100
+    parsing_rate = (parsed_success_cnt / total_records) * 100 if total_records > 0 else 0
 
     st.markdown("### 📊 1. 數據涵蓋量與解析能力對標")
     b1, b2, b3, b4 = st.columns(4)
     with b1:
-        st.metric("本系統獨立 SKUs 數", f"{total_skus:,} 件", f"對標消委會 ({sku_coverage_pct:.1f}%)")
+        st.metric("區間內獨立 SKUs 數", f"{total_skus:,} 件", f"對標消委會 ({sku_coverage_pct:.1f}%)")
     with b2:
         st.metric("消委會官方 SKUs 數", f"{council_skus:,} 件", "固定標的範圍")
     with b3:
@@ -366,8 +416,6 @@ elif page == MENU_BENCHMARK:
     st.markdown("---")
 
     st.markdown("### 🧮 2. 購物籃拆單算力對標模擬 (Split Savings Benchmark)")
-    st.markdown("消委會 App 僅算「全在同一間超市買」的總價，而我們的系統具備**「跨超市極限拆單組合演算法」**。")
-
     latest_date = df['date'].max()
     latest_df = df[df['date'] == latest_date]
     all_items = sorted(latest_df['item_name'].unique().tolist())
@@ -401,7 +449,6 @@ elif page == MENU_BENCHMARK:
     st.markdown("---")
 
     st.markdown("### 🥊 3. 核心功能矩陣對比 (Feature Audit Matrix)")
-    
     matrix_data = {
         "分析功能維度": [
             "1. 跨超市現價比較",
@@ -409,12 +456,12 @@ elif page == MENU_BENCHMARK:
             "3. 單位標準價 ($/100g, $/件)",
             "4. 歷史價格趨勢圖",
             "5. 智能買入訊號建議 (🟢/🟡/🔴)",
-            "6. 今日降價 Top 20 / 創歷史新低 (ATL) 掃瞄",
-            "7. 全庫品類通脹與 CPI 指數 (DoD/WoW/MoM)",
-            "8. 自訂數據導出 (CSV/Parquet 支援)"
+            "6. 降價 Top 20 / 創區間新低掃瞄",
+            "7. 全庫品類通脹與 CPI 指數",
+            "8. 自訂日期區間分析與 CSV 導出"
         ],
         "🏛️ 消委會 網上價格一覽通": ["🟢 支援", "🟢 支援 (僅限單一超市)", "🟢 支援 (文字標註)", "🟡 僅限 7天 / 30天", "🔴 無 (需用戶自判)", "🔴 無 (需逐個商品查)", "🔴 無", "🔴 無"],
-        "🚀 我們的智能決策系統": ["🟢 支援", "🟢 支援 (包含極限跨店拆單)", "🟢 正則表達式自動動態計算", "🟢 全時間軸可互動 Plotly 圖表", "🟢 雙重維度演算法 (橫與縱)", "🟢 自動化一鍵掃瞄", "🟢 支援 (固定購物籃 CPI)", "🟢 支援全模組 CSV 下載"]
+        "🚀 我們的智能決策系統": ["🟢 支援", "🟢 支援 (包含極限跨店拆單)", "🟢 正則表達式自動動態計算", "🟢 任意自訂時間軸 Plotly 圖表", "🟢 雙重維度演算法 (橫與縱)", "🟢 自動化一鍵掃瞄", "🟢 支援 (固定購物籃 CPI)", "🟢 支援任意區間過濾與下載"]
     }
     st.dataframe(pd.DataFrame(matrix_data), use_container_width=True, hide_index=True)
 
@@ -424,7 +471,7 @@ elif page == MENU_BENCHMARK:
 # ==========================================
 elif page == MENU_BASKET_CALC:
     st.subheader("🛒 跨超市購物籃組合格價神器")
-    st.markdown("挑選你要購買的日常生活用品，系統自動計算**「去哪一家超市買最省錢」**以及**「分拆購買的最佳組合」**！")
+    st.markdown(f"基於選定區間最新價格 (**{df['date'].max().strftime('%Y-%m-%d')}**)，自動計算**「去哪一家超市買最省錢」**以及**「分拆購買的最佳組合」**！")
 
     latest_date = df['date'].max()
     latest_df = df[df['date'] == latest_date]
@@ -478,34 +525,43 @@ elif page == MENU_BASKET_CALC:
 # ==========================================
 elif page == MENU_CAT_OVERVIEW:
     st.subheader("🌐 全庫品類整體價格改變與 CPI 物價指數大盤")
-    st.markdown("採用**固定購物籃同店價格指數 (Same-basket Price Index)**，排除新上架/下架商品干擾，精確反映品類真實通脹。")
+    st.markdown(f"計算選定區間 (**{start_date}** 至 **{end_date}**) 內各品類由區間首日到末日的整體均價變化！")
 
-    col_group, col_time = st.columns(2)
+    col_group, col_mode = st.columns(2)
     with col_group:
         group_col = st.selectbox("1. 選擇分類維度", options=["category (子類別)", "cat1 (主類別)"], index=0)
         col_name = "category" if "category" in group_col else "cat1"
-    with col_time:
-        time_frame = st.selectbox("2. 選擇比較時間週期", options=["WoW (按週 7天)", "MoM (按月 30天)", "DoD (按日 1天)", "YoY (按年 365天)"], index=0)
-        days_map = {"DoD (按日 1天)": 1, "WoW (按週 7天)": 7, "MoM (按月 30天)": 30, "YoY (按年 365天)": 365}
-        days = days_map[time_frame]
+    with col_mode:
+        compare_mode = st.selectbox(
+            "2. 選擇變動計算基準", 
+            options=["整個選定區間首尾對比 (區間起點 vs 區間終點)", "固定週期: WoW (按週 7天)", "固定週期: MoM (按月 30天)", "固定週期: DoD (按日 1天)"], 
+            index=0
+        )
 
     latest_date = df['date'].max()
-    target_date = latest_date - timedelta(days=days)
+    earliest_date = df['date'].min()
 
     cat_daily_avg = df.groupby(['date', col_name])['price'].mean().reset_index()
-
     latest_avg = cat_daily_avg[cat_daily_avg['date'] == latest_date].set_index(col_name)['price']
-    past_df = cat_daily_avg[cat_daily_avg['date'] <= target_date]
-    
-    if not past_df.empty:
-        past_latest_date = past_df['date'].max()
-        past_avg = past_df[past_df['date'] == past_latest_date].set_index(col_name)['price']
+
+    if "整個選定區間首尾對比" in compare_mode:
+        # 每個品類在選定區間內最早一天的均價 vs 最新一天的均價
+        first_records = cat_daily_avg.sort_values('date').groupby(col_name).first()['price']
+        past_avg = first_records
+        period_label = f"區間變動 ({start_date.strftime('%m/%d')}→{end_date.strftime('%m/%d')})"
     else:
-        past_avg = pd.Series(dtype=float)
+        days_map = {"固定週期: DoD (按日 1天)": 1, "固定週期: WoW (按週 7天)": 7, "固定週期: MoM (按月 30天)": 30}
+        days = days_map[compare_mode]
+        target_date = latest_date - timedelta(days=days)
+        past_df = cat_daily_avg[cat_daily_avg['date'] <= target_date]
+        if not past_df.empty:
+            past_latest_date = past_df['date'].max()
+            past_avg = past_df[past_df['date'] == past_latest_date].set_index(col_name)['price']
+        else:
+            past_avg = pd.Series(dtype=float)
+        period_label = f"變動率 ({compare_mode.split(': ')[1].split()[0]})"
 
     overview_list = []
-    pct_col_name = f'變動率 ({time_frame.split()[0]})'
-
     for cat in latest_avg.index:
         curr_p = latest_avg.get(cat)
         past_p = past_avg.get(cat) if cat in past_avg else None
@@ -513,52 +569,52 @@ elif page == MENU_CAT_OVERVIEW:
         
         overview_list.append({
             '品類名稱': cat,
-            '最新均價 (HKD)': curr_p,
-            '對比期均價 (HKD)': past_p,
-            pct_col_name: pct_change
+            '區間期末均價 (HKD)': curr_p,
+            '區間期初均價 (HKD)': past_p,
+            period_label: pct_change
         })
 
-    overview_df = pd.DataFrame(overview_list).dropna(subset=[pct_col_name])
+    overview_df = pd.DataFrame(overview_list).dropna(subset=[period_label])
 
-    if overview_df.empty:
-        st.warning(f"⚠️ 歷史數據不足以計算 {time_frame} 變動！")
+    if overview_df.empty or earliest_date == latest_date:
+        st.warning("⚠️ 選定日期區間僅包含單日數據或不足以計算變動，請在左側擴大日期範圍！")
     else:
-        top_gainer = overview_df.sort_values(by=pct_col_name, ascending=False).iloc[0]
-        top_loser = overview_df.sort_values(by=pct_col_name, ascending=True).iloc[0]
-        avg_overall_change = overview_df[pct_col_name].mean()
+        top_gainer = overview_df.sort_values(by=period_label, ascending=False).iloc[0]
+        top_loser = overview_df.sort_values(by=period_label, ascending=True).iloc[0]
+        avg_overall_change = overview_df[period_label].mean()
 
         m1, m2, m3 = st.columns(3)
         with m1:
-            st.metric("📊 全庫平均品類通脹率", f"{avg_overall_change:+.2f}%", delta_color="inverse")
+            st.metric("📊 區間全庫平均品類通脹率", f"{avg_overall_change:+.2f}%", delta_color="inverse")
         with m2:
-            st.metric(f"🔥 漲幅最高品類 ({time_frame.split()[0]})", f"{top_gainer['品類名稱']}", f"{top_gainer[pct_col_name]:+.2f}%", delta_color="inverse")
+            st.metric("🔥 區間漲幅最高品類", f"{top_gainer['品類名稱']}", f"{top_gainer[period_label]:+.2f}%", delta_color="inverse")
         with m3:
-            st.metric(f"❄️ 跌幅最大品類 ({time_frame.split()[0]})", f"{top_loser['品類名稱']}", f"{top_loser[pct_col_name]:+.2f}%", delta_color="inverse")
+            st.metric("❄️ 區間跌幅最大品類", f"{top_loser['品類名稱']}", f"{top_loser[period_label]:+.2f}%", delta_color="inverse")
 
         st.markdown("---")
         c_left, c_right = st.columns(2)
-        top10_gainers = overview_df.sort_values(by=pct_col_name, ascending=False).head(10)
-        top10_losers = overview_df.sort_values(by=pct_col_name, ascending=True).head(10)
+        top10_gainers = overview_df.sort_values(by=period_label, ascending=False).head(10)
+        top10_losers = overview_df.sort_values(by=period_label, ascending=True).head(10)
 
         with c_left:
-            st.subheader(f"📈 漲幅最高 Top 10 品類")
-            fig_gain = px.bar(top10_gainers, x=pct_col_name, y='品類名稱', orientation='h', color=pct_col_name, color_continuous_scale='Reds', text_auto='.2f%')
+            st.subheader("📈 漲幅最高 Top 10 品類")
+            fig_gain = px.bar(top10_gainers, x=period_label, y='品類名稱', orientation='h', color=period_label, color_continuous_scale='Reds', text_auto='.2f%')
             fig_gain.update_layout(yaxis={'categoryorder':'total ascending'}, showlegend=False)
             st.plotly_chart(fig_gain, use_container_width=True)
 
         with c_right:
-            st.subheader(f"📉 跌幅最大 Top 10 品類")
-            fig_lose = px.bar(top10_losers, x=pct_col_name, y='品類名稱', orientation='h', color=pct_col_name, color_continuous_scale='Blues_r', text_auto='.2f%')
+            st.subheader("📉 跌幅最大 Top 10 品類")
+            fig_lose = px.bar(top10_losers, x=period_label, y='品類名稱', orientation='h', color=period_label, color_continuous_scale='Blues_r', text_auto='.2f%')
             fig_lose.update_layout(yaxis={'categoryorder':'total descending'}, showlegend=False)
             st.plotly_chart(fig_lose, use_container_width=True)
 
         st.subheader("📋 所有品類價格變動數據總表")
-        st.dataframe(overview_df.sort_values(by=pct_col_name, ascending=False), use_container_width=True, hide_index=True)
+        st.dataframe(overview_df.sort_values(by=period_label, ascending=False), use_container_width=True, hide_index=True)
         st.download_button("📥 下載品類通脹總表 (CSV)", overview_df.to_csv(index=False).encode('utf-8-sig'), "category_inflation_overview.csv", "text/csv")
 
 
 # ==========================================
-# 🔍 頁面 5：單一貨品深度追蹤
+# 🔍 頁面 5：單一貨品深度追蹤 (含區間首尾變動與最高/最低價)
 # ==========================================
 elif page == MENU_SINGLE_ITEM:
     st.sidebar.header("🔍 篩選條件")
@@ -585,7 +641,7 @@ elif page == MENU_SINGLE_ITEM:
     items = sorted(df_filtered['item_name'].dropna().unique().tolist())
 
     if not items:
-        st.warning("⚠️ 找不到符合篩選條件的貨品！請嘗試放寬側邊欄的選擇條件。")
+        st.warning("⚠️ 找不到符合篩選條件的貨品！請嘗試放寬側邊欄的選擇條件或日期範圍。")
     else:
         selected_item = st.sidebar.selectbox("3. 選擇貨品", options=items)
         item_df = df_filtered[df_filtered['item_name'] == selected_item]
@@ -613,9 +669,18 @@ elif page == MENU_SINGLE_ITEM:
                 if shop_data.empty:
                     continue
                 latest_row = shop_data.iloc[-1]
+                first_row = shop_data.iloc[0]
+                
                 curr_price = latest_row['price']
+                first_price = first_row['price']
+                period_min = shop_data['price'].min()
+                period_max = shop_data['price'].max()
+                
                 curr_offer = latest_row.get('offers', '—')
                 unit_p = parse_unit_price(latest_row)
+
+                # 計算選定區間內首尾變化率
+                period_change = ((curr_price - first_price) / first_price * 100) if first_price > 0 else 0.0
 
                 history_p = shop_data['price'].tolist()
                 q25 = np.percentile(history_p, 25) if len(history_p) >= 3 else min(history_p)
@@ -623,7 +688,7 @@ elif page == MENU_SINGLE_ITEM:
                 if curr_price > min_current_market_price:
                     signal = "🔴 偏貴 (其他超市更平)"
                 elif curr_price <= min_current_market_price and curr_price <= q25:
-                    signal = "🟢 建議入手 (歷史低位)"
+                    signal = "🟢 建議入手 (區間低位)"
                 else:
                     signal = "🟡 價格平穩"
 
@@ -634,22 +699,22 @@ elif page == MENU_SINGLE_ITEM:
 
                 dod = ((curr_price - get_past_price(1)) / get_past_price(1) * 100) if get_past_price(1) else None
                 wow = ((curr_price - get_past_price(7)) / get_past_price(7) * 100) if get_past_price(7) else None
-                mom = ((curr_price - get_past_price(30)) / get_past_price(30) * 100) if get_past_price(30) else None
                 
                 metrics.append({
                     '超市': shop,
                     '最新售價 ($)': f"${curr_price:.2f}",
                     '標準單價': unit_p,
                     '買入建議': signal,
-                    '特別優惠': curr_offer,
+                    '區間最低 / 最高': f"${period_min:.2f} / ${period_max:.2f}",
+                    '選定區間變動': f"{period_change:+.2f}%",
                     'DoD (按日)': f"{dod:+.2f}%" if dod is not None else "N/A",
                     'WoW (按周)': f"{wow:+.2f}%" if wow is not None else "N/A",
-                    'MoM (按月)': f"{mom:+.2f}%" if mom is not None else "N/A"
+                    '特別優惠': curr_offer
                 })
             return pd.DataFrame(metrics)
 
         if not item_df.empty:
-            st.subheader(f"📌 {selected_item} - 現價、標準單價與智慧買入訊號")
+            st.subheader(f"📌 {selected_item} - 區間價格表現與買入訊號")
 
             metrics_df = calculate_metrics_v2(item_df)
             if not metrics_df.empty:
@@ -657,7 +722,7 @@ elif page == MENU_SINGLE_ITEM:
             else:
                 st.info("暫無此貨品的超市價格指標。")
 
-            st.subheader("📈 歷史價格走勢圖")
+            st.subheader(f"📈 價格走勢圖 ({start_date} 至 {end_date})")
             fig = px.line(
                 item_df, x='date', y='price', color='supermarket',
                 title=f"{selected_item} 在各大超市的價格走勢",
@@ -682,7 +747,7 @@ elif page == MENU_CAT_COMPARE:
 
     df_cat = df_cat1 if selected_category == "全部子類別" else df_cat1[df_cat1['category'] == selected_category]
 
-    st.subheader(f"📋 同類別貨品現時價格與標準單價排行榜")
+    st.subheader(f"📋 同類別貨品區間末最新價格排行榜 ({df_cat['date'].max().strftime('%Y-%m-%d')})")
     latest_date = df_cat['date'].max()
     latest_cat_df = df_cat[df_cat['date'] == latest_date].copy()
     latest_cat_df['unit_price_str'] = latest_cat_df.apply(parse_unit_price, axis=1)
@@ -705,6 +770,19 @@ elif page == MENU_MACRO_INSIGHTS:
     df_macro = df[df['cat1'] == selected_cat1]
     daily_avg = df_macro.groupby('date')['price'].mean().reset_index().sort_values('date')
 
-    st.subheader(f"📊 【{selected_cat1}】品類歷史均價走勢圖")
+    st.subheader(f"📊 【{selected_cat1}】品類區間均價走勢圖 ({start_date} 至 {end_date})")
+    
+    if len(daily_avg) >= 2:
+        start_avg = daily_avg.iloc[0]['price']
+        end_avg = daily_avg.iloc[-1]['price']
+        period_diff = end_avg - start_avg
+        period_pct = (period_diff / start_avg * 100) if start_avg > 0 else 0
+        
+        c1, c2, c3 = st.columns(3)
+        c1.metric("區間期初均價", f"${start_avg:.2f}", daily_avg.iloc[0]['date'].strftime('%Y-%m-%d'))
+        c2.metric("區間期末均價", f"${end_avg:.2f}", daily_avg.iloc[-1]['date'].strftime('%Y-%m-%d'))
+        c3.metric("選定區間整體漲跌", f"{period_pct:+.2f}%", f"${period_diff:+.2f}", delta_color="inverse")
+
     fig_macro = px.line(daily_avg, x='date', y='price', title=f"{selected_cat1} 平均價格趨勢", markers=True)
+    fig_macro.update_layout(hovermode="x unified")
     st.plotly_chart(fig_macro, use_container_width=True)
